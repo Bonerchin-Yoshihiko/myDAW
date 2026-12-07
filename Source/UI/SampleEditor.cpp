@@ -62,9 +62,10 @@ void WaveformView::setSelection (Range<int> r)
         onSelectionChanged();
 }
 
-void WaveformView::setRegions (std::vector<Range<int>> r)
+void WaveformView::setRegions (std::vector<Range<int>> r, std::vector<String> labels)
 {
     regions = std::move (r);
+    regionLabels = std::move (labels);
     repaint();
 }
 
@@ -294,7 +295,16 @@ void WaveformView::paint (Graphics& g)
             g.setFont (Theme::font (9.5f, true));
 
             if (tag.getWidth() > 12.0f)
-                g.drawText (String (i + 1), tag.toNearestInt().withTrimmedLeft (3), Justification::centredLeft, false);
+            {
+                // the number, and the label (e.g. the slice's note) when it fits
+                auto text = String (i + 1);
+                const auto label = isPositiveAndBelow (i, (int) regionLabels.size()) ? regionLabels[(size_t) i] : String();
+
+                if (label.isNotEmpty() && GlyphArrangement::getStringWidth (Theme::font (9.5f, true), text + "  " + label) + 6.0f < tag.getWidth())
+                    text << "  " << label;
+
+                g.drawText (text, tag.toNearestInt().withTrimmedLeft (3), Justification::centredLeft, false);
+            }
         }
     }
 
@@ -506,7 +516,12 @@ SampleEditor::SampleEditor (Session& s, PluginWindowManager& w, int id, SamplerM
     applyEffectsButton.onClick = [this] { applyEffects(); };
     applyEffectsButton.setColour (TextButton::buttonColourId, Theme::accent.withAlpha (0.35f));
 
-    waveform.onSelectionChanged = [this] { updateSelectionLabel(); updateButtons(); };
+    waveform.onSelectionChanged = [this]
+    {
+        updateSelectionLabel();
+        updateButtons();
+        pitchPanel.setSelection (waveform.getSelection());
+    };
     waveform.onViewChanged = [this]
     {
         if (auto* c = getChannel(); c != nullptr && c->sample != nullptr)
@@ -515,9 +530,44 @@ SampleEditor::SampleEditor (Session& s, PluginWindowManager& w, int id, SamplerM
             const auto v = waveform.getVisibleRange();
             scrollBar.setCurrentRange (v.getStart(), v.getLength(), dontSendNotification);
         }
+
+        pitchPanel.setVisibleRange (waveform.getVisibleRange());
     };
     scrollBar.setAutoHide (false);
     scrollBar.addListener (this);
+
+    // pitch analysis under the waveform
+    auto& settings = session.getPluginManager().getSettings();
+    pitchToggle.setTooltip ("Show the notes of the sound under the waveform: pitch, melody, chord and key");
+    pitchToggle.setToggleState (settings.getBoolValue ("showPitch", true), dontSendNotification);
+    pitchToggle.onClick = [this]
+    {
+        session.getPluginManager().getSettings().setValue ("showPitch", pitchToggle.getToggleState());
+        pitchPanel.setActive (pitchToggle.getToggleState());
+        resized();
+    };
+    addAndMakeVisible (pitchToggle);
+    addAndMakeVisible (pitchPanel);
+    pitchPanel.setActive (pitchToggle.getToggleState());
+    pitchPanel.getView().mouseTarget = &waveform;
+    pitchPanel.getView().onNoteClicked = [this] (Range<int> r) { waveform.setSelection (r); };
+    pitchPanel.setExtraControl (&rootNoteButton, 170);
+    pitchPanel.onSummaryChanged = [this] { updateRootNoteButton(); };
+    rootNoteButton.onClick = [this]
+    {
+        auto* c = getChannel();
+        const auto* summary = pitchPanel.getSelectionSummary();
+
+        if (c == nullptr || summary == nullptr || ! summary->hasPitch)
+            return;
+
+        const auto note = summary->midiNote;
+        c->rootNote = note;
+        session.channelSettingsChanged();
+        setStatus ("Root note set to " + PitchAnalysis::getNoteName (note) + ": " + PitchAnalysis::getNoteName (note)
+                   + " in the piano roll now plays the sample at its original pitch.");
+        updateRootNoteButton();
+    };
 
     session.getEngine().addAuxiliaryChain (&rack);
     session.addListener (this);
@@ -525,8 +575,8 @@ SampleEditor::SampleEditor (Session& s, PluginWindowManager& w, int id, SamplerM
 
     refreshFromChannel (true);
     rebuildEffectRows();
-    setStatus ("Drag to select  |  Shift+click extends  |  Double-click selects all  |  Ctrl+wheel zooms  |  Space plays");
-    setSize (1000, 640);
+    setStatus ("Drag to select  |  Shift+click extends  |  Double-click selects all  |  Ctrl+wheel zooms  |  Space plays  |  Click a note under the waveform to select it");
+    setSize (1000, 700);
     startTimerHz (30);
 }
 
@@ -629,6 +679,7 @@ void SampleEditor::resized()
     transportRow.removeFromLeft (8);
     loopToggle.setBounds (transportRow.removeFromLeft (64));
     hearEffectsToggle.setBounds (transportRow.removeFromLeft (110));
+    pitchToggle.setBounds (transportRow.removeFromLeft (64));
     fitButton.setBounds (transportRow.removeFromRight (44));
     transportRow.removeFromRight (4);
     zoomInButton.setBounds (transportRow.removeFromRight (28));
@@ -640,6 +691,14 @@ void SampleEditor::resized()
     selectionLabel.setBounds (transportRow);
 
     auto wave = r.reduced (10, 0);
+    pitchPanel.setVisible (pitchToggle.getToggleState());
+
+    if (pitchPanel.isVisible())
+    {
+        pitchPanel.setBounds (wave.removeFromBottom (jlimit (90, 190, roundToInt (wave.getHeight() * 0.4))));
+        wave.removeFromBottom (4);
+    }
+
     scrollBar.setBounds (wave.removeFromBottom (10));
     waveform.setBounds (wave);
 }
@@ -686,14 +745,48 @@ void SampleEditor::refreshFromChannel (bool resetView)
     }
 
     waveform.setSample (c->sample, c->colour);
+    pitchPanel.setSample (c->sample, c->colour);
 
     if (resetView)
         waveform.zoomToFit();
     else if (waveform.onViewChanged)
         waveform.onViewChanged();
 
+    pitchPanel.setSelection (waveform.getSelection());
     updateSelectionLabel();
     updateButtons();
+    updateRootNoteButton();
+}
+
+void SampleEditor::updateRootNoteButton()
+{
+    auto* c = getChannel();
+    const auto* summary = pitchPanel.getSelectionSummary();
+
+    if (c == nullptr || summary == nullptr || ! summary->hasPitch)
+    {
+        rootNoteButton.setButtonText ("Set root note");
+        rootNoteButton.setEnabled (false);
+        rootNoteButton.setTooltip (summary == nullptr ? "Waiting for the pitch analysis" : "No clear pitch found here");
+        return;
+    }
+
+    const auto name = PitchAnalysis::getNoteName (summary->midiNote);
+    const auto current = c->rootNote.load();
+
+    if (current == summary->midiNote)
+    {
+        rootNoteButton.setButtonText ("Root note is " + name);
+        rootNoteButton.setEnabled (false);
+        rootNoteButton.setTooltip ("The sample already plays at its original pitch on " + name + " in the piano roll");
+    }
+    else
+    {
+        rootNoteButton.setButtonText ("Set root note: " + name);
+        rootNoteButton.setEnabled (true);
+        rootNoteButton.setTooltip ("Use " + name + " as the channel's root note (now " + PitchAnalysis::getNoteName (current)
+                                   + "), so the sample plays in tune in the piano roll");
+    }
 }
 
 void SampleEditor::updateButtons()
@@ -748,6 +841,7 @@ void SampleEditor::timerCallback()
     const auto playing = engine.isSamplePreviewPlaying();
     playButton.setToggleState (playing, dontSendNotification);
     waveform.setPlayPosition (playing ? engine.getSamplePreviewPosition() : -1.0);
+    pitchPanel.setPlayPosition (playing ? engine.getSamplePreviewPosition() : -1.0);
 }
 
 bool SampleEditor::keyPressed (const KeyPress& key)

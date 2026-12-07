@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Session.h"
+#include "UI/PitchView.h"
 #include "UI/PluginWindows.h"
 #include "UI/Theme.h"
 
@@ -25,9 +26,10 @@ public:
 
     std::function<void()> onSelectionChanged, onViewChanged;
 
-    /** Numbered slice markers drawn over the waveform (frames). Clicking a marker in the ruler
-        selects that slice; right-clicking calls onRegionMenu. */
-    void setRegions (std::vector<Range<int>>);
+    /** Numbered slice markers drawn over the waveform (frames), optionally with a label each
+        (e.g. the note). Clicking a marker in the ruler selects that slice; right-clicking calls
+        onRegionMenu. */
+    void setRegions (std::vector<Range<int>>, std::vector<String> labels = {});
     std::function<void (int index)> onRegionMenu;
 
     void paint (Graphics&) override;
@@ -57,6 +59,7 @@ private:
     std::vector<float> mins[2], maxs[2];
     bool cacheValid = false;
     std::vector<Range<int>> regions;
+    std::vector<String> regionLabels;
 
     int findRegionAt (float x) const;
 };
@@ -102,6 +105,7 @@ private:
     void rebuildEffectRows();
     void applyEffects();
     void exportWav();
+    void updateRootNoteButton();
 
     Session& session;
     PluginWindowManager& pluginWindows;
@@ -124,6 +128,10 @@ private:
     OwnedArray<Component> effectRows;
     TextButton addEffectButton { "+ Add effect" }, applyEffectsButton { "Apply effects to selection" };
     ComboBox tailBox;
+
+    ToggleButton pitchToggle { "Pitch" };
+    TextButton rootNoteButton { "Set root note" };
+    PitchPanel pitchPanel;
 
     std::unique_ptr<FileChooser> chooser;
 };

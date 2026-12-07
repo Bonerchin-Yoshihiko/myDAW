@@ -8,6 +8,7 @@
 
 #include "Session.h"
 #include "Audio/Channel.h"
+#include "Audio/PitchAnalysis.h"
 #include "Audio/SampleEditing.h"
 #include "Audio/Slicing.h"
 #include "AI/StemSeparation.h"
@@ -507,6 +508,351 @@ namespace
         }
     }
 
+    //==============================================================================
+    /** One tone of a test signal: fundamental + overtones (amplitude 1/k), with soft edges. */
+    struct Tone
+    {
+        double start, length;
+        std::vector<double> frequencies;   // several = a chord
+        int overtones = 6;
+        double fundamentalGain = 1.0;
+        double vibratoCents = 0.0;         // a singer's vibrato (5.5 Hz)
+    };
+
+    std::shared_ptr<SampleData> synthesize (const std::vector<Tone>& tones, double seconds, double sampleRate,
+                                            int numChannels = 1, double noise = 0.0)
+    {
+        auto data = std::make_shared<SampleData>();
+        data->sampleRate = sampleRate;
+        data->buffer.setSize (numChannels, (int) (seconds * sampleRate));
+        data->buffer.clear();
+        Random random (1234);
+
+        for (auto& t : tones)
+        {
+            const auto from = (int) (t.start * sampleRate), length = (int) (t.length * sampleRate);
+            const auto edge = jmin (length / 4, (int) (0.01 * sampleRate));
+
+            std::vector<double> phases (t.frequencies.size(), 0.0);
+
+            for (int i = 0; i < length && from + i < data->getLength(); ++i)
+            {
+                const auto envelope = jmin (1.0, i / (double) jmax (1, edge), (length - i) / (double) jmax (1, edge));
+                const auto bend = std::pow (2.0, t.vibratoCents / 1200.0 * std::sin (MathConstants<double>::twoPi * 5.5 * i / sampleRate));
+                double v = 0.0;
+
+                for (size_t j = 0; j < t.frequencies.size(); ++j)
+                {
+                    const auto f = t.frequencies[j];
+                    phases[j] += MathConstants<double>::twoPi * f * bend / sampleRate;
+
+                    for (int k = 1; k <= t.overtones && f * k < sampleRate * 0.45; ++k)
+                        v += (k == 1 ? t.fundamentalGain : 1.0 / k) * std::sin (phases[j] * k);
+                }
+
+                v *= 0.25 * envelope / jmax<size_t> (1, t.frequencies.size());
+
+                for (int ch = 0; ch < numChannels; ++ch)
+                    data->buffer.addSample (ch, from + i, (float) v);
+            }
+        }
+
+        if (noise > 0.0)
+            for (int ch = 0; ch < numChannels; ++ch)
+                for (int i = 0; i < data->getLength(); ++i)
+                    data->buffer.addSample (ch, i, (float) (noise * (random.nextFloat() * 2.0f - 1.0f)));
+
+        return data;
+    }
+
+    double hz (int midiNote) { return 440.0 * std::pow (2.0, (midiNote - 69) / 12.0); }
+
+    String noteList (const PitchAnalysis::Summary& s)
+    {
+        StringArray names;
+
+        for (auto& n : s.notes)
+            names.add (PitchAnalysis::getNoteName (n.midiNote));
+
+        return names.joinIntoString (" ");
+    }
+
+    void testPitchAnalysis()
+    {
+        std::cout << "Pitch analysis (notes, melody, key)" << std::endl;
+        using namespace PitchAnalysis;
+
+        check (getNoteName (60) == "C4" && getNoteName (61) == "C#4" && getNoteName (69) == "A4" && getNoteName (28) == "E1",
+               "note names match the piano roll (middle C = C4)");
+        check (getKeyName ({ 10, false }) == "Bb major" && getKeyName ({ 1, true }) == "C# minor" && getKeyName ({ 9, true }) == "A minor",
+               "key names use the usual sharps / flats");
+        check (getScaleNoteNames ({ 9, true }) == "A B C D E F G" && getScaleNoteNames ({ 5, false }) == "F G A Bb C D E",
+               "scale notes are listed (" + getScaleNoteNames ({ 5, false }) + ")");
+        check (getScaleNoteNames ({ 6, false }) == "F# G# A# B C# D# E#" && getScaleNoteNames ({ 3, true }) == "Eb F Gb Ab Bb Cb Db",
+               "scales are spelled from the key's letter (" + getScaleNoteNames ({ 3, true }) + ")");
+        check (getChordName ({ 9, 1 }) == "Am" && getChordName ({ 10, 3 }) == "Bbmaj7" && getChordNoteNames ({ 3, 1 }) == "Eb Gb Bb"
+                   && getChordNoteNames ({ 2, 0 }) == "D F# A" && getChordNoteNames ({ 7, 2 }) == "G B D F",
+               "chord names and notes (" + getChordName ({ 3, 1 }) + ": " + getChordNoteNames ({ 3, 1 }) + ")");
+        check (isInScale ({ 0, false }, 4) && ! isInScale ({ 0, false }, 3) && isInScale ({ 9, true }, 0), "scale membership");
+        check (formatCents (12.4f) == "+12 ct" && formatCents (-7.0f) == "-7 ct" && formatCents (0.2f) == "0 ct", "cents formatting");
+
+        // ---- single notes: pure tones and rich tones, low to high, at several sample rates
+        struct Case { const char* what; int note; double sampleRate; int channels; int overtones; double fundamental; };
+        const Case cases[] = {
+            { "sine A4 (44.1 kHz)", 69, 44100.0, 1, 1, 1.0 },
+            { "sine C4 (48 kHz, stereo)", 60, 48000.0, 2, 1, 1.0 },
+            { "low bass E1 (41 Hz)", 28, 44100.0, 1, 4, 1.0 },
+            { "high A6 (1760 Hz)", 93, 44100.0, 1, 1, 1.0 },
+            { "rich tone A2 (110 Hz, 8 overtones)", 45, 44100.0, 1, 8, 1.0 },
+            { "weak fundamental D3 (strong 2nd overtone)", 50, 44100.0, 1, 6, 0.3 },
+            { "G3 at 96 kHz", 55, 96000.0, 1, 5, 1.0 },
+            { "F#5 at 22.05 kHz", 78, 22050.0, 1, 3, 1.0 },
+        };
+
+        for (auto& c : cases)
+        {
+            auto data = synthesize ({ { 0.05, 0.9, { hz (c.note) }, c.overtones, c.fundamental } }, 1.0, c.sampleRate, c.channels);
+            const auto track = analyse (*data);
+            const auto s = summarise (*track);
+            check (s.hasPitch && s.midiNote == c.note && std::abs (s.cents) < 5.0f && ! s.isMelody && ! s.chord.isValid(),
+                   String (c.what) + " -> " + (s.hasPitch ? getNoteName (s.midiNote) + " " + formatCents (s.cents) : String ("no pitch")));
+        }
+
+        {
+            auto data = synthesize ({ { 0.0, 1.0, { 446.4 }, 4 } }, 1.0, 44100.0);   // A4 + 25 cents
+            const auto s = summarise (*analyse (*data));
+            check (s.hasPitch && s.midiNote == 69 && approx (s.cents, 25.0, 4.0) && approx (s.frequency, 446.4, 1.5),
+                   "detuned note: A4 " + formatCents (s.cents) + " (" + String (s.frequency, 1) + " Hz)");
+        }
+
+        // ---- no pitch
+        {
+            auto noise = synthesize ({}, 1.0, 44100.0, 1, 0.3);
+            const auto s = summarise (*analyse (*noise));
+            check (! s.hasPitch && ! s.keyIsReliable && ! s.chord.isValid(),
+                   "white noise has no pitch (pitched " + String (roundToInt (s.pitchedFraction * 100)) + "%, " + String (s.polyphony, 1) + " notes at once)");
+
+            auto silent = synthesize ({}, 0.5, 44100.0);
+            const auto t = summarise (*analyse (*silent));
+            check (! t.hasPitch && t.notes.empty() && ! t.key.isValid(), "silence has no pitch and no key");
+
+            auto tiny = synthesize ({ { 0.0, 0.004, { 440.0 } } }, 0.004, 44100.0);
+            check (analyse (*tiny) != nullptr, "a 4 ms sample can be analysed");
+        }
+
+        // ---- melodies
+        {
+            const int notes[] = { 60, 64, 67, 72, 67, 64, 65, 62, 59, 60 };   // C E G C G E F D B C
+            std::vector<Tone> tones;
+
+            for (int i = 0; i < 10; ++i)
+                tones.push_back ({ 0.05 + i * 0.3, 0.27, { hz (notes[i]) }, 5 });
+
+            auto melody = synthesize (tones, 3.2, 44100.0, 1, 0.002);
+            const auto s = summarise (*analyse (*melody));
+            check (noteList (s) == "C4 E4 G4 C5 G4 E4 F4 D4 B3 C4", "melody notes are found in order (" + noteList (s) + ")");
+            check (s.isMelody && s.hasPitch && ! s.chord.isValid() && s.polyphony < 2.0f,
+                   "a melody is reported as a melody (" + String (s.polyphony, 1) + " notes at once)");
+            check (s.keyIsReliable && getKeyName (s.key) == "C major", "C major melody -> " + getKeyName (s.key));
+
+            bool timesMatch = s.notes.size() == 10;
+
+            for (size_t i = 0; timesMatch && i < 10; ++i)
+                timesMatch = std::abs (s.notes[i].samples.getStart() / 44100.0 - (0.05 + i * 0.3)) < 0.06;
+
+            check (timesMatch, "notes start where they are played (within 60 ms)");
+        }
+
+        {
+            // sung: vibrato of +-40 cents, breathy noise, notes gliding into each other
+            const int notes[] = { 62, 64, 66, 67, 69, 67, 66, 64 };   // D E F# G A G F# E
+            std::vector<Tone> tones;
+
+            for (int i = 0; i < 8; ++i)
+                tones.push_back ({ i * 0.4, 0.42, { hz (notes[i]) }, 8, 1.0, 40.0 });
+
+            const auto s = summarise (*analyse (*synthesize (tones, 3.3, 44100.0, 1, 0.02)));
+            check (noteList (s) == "D4 E4 F#4 G4 A4 G4 F#4 E4" && s.isMelody, "sung melody with vibrato and breath (" + noteList (s) + ")");
+
+            // a long melody of many different notes, each one only a small part of it, is still a melody
+            std::vector<Tone> scale;
+
+            for (int i = 0; i < 15; ++i)
+                scale.push_back ({ i * 0.2, 0.19, { hz (48 + i) }, 4 });
+
+            const auto chromatic = summarise (*analyse (*synthesize (scale, 3.0, 44100.0)));
+            check (chromatic.isMelody && chromatic.notes.size() == 15, "15 different notes are a melody (" + String ((int) chromatic.notes.size()) + " notes)");
+        }
+
+        {
+            // a small "song": chords, a melody on top and noisy hi-hats on every 8th note, in G major
+            std::vector<Tone> tones;
+            const std::vector<std::vector<int>> chords { { 43, 55, 59, 62 }, { 48, 55, 60, 64 }, { 50, 54, 57, 62 }, { 43, 55, 59, 62 } };   // G C D G
+            const int melody[] = { 74, 71, 72, 74, 76, 72, 74, 79, 78, 76, 74, 72, 71, 74, 67, 71 };
+
+            for (size_t i = 0; i < chords.size(); ++i)
+            {
+                std::vector<double> f;
+
+                for (auto c : chords[i])
+                    f.push_back (hz (c));
+
+                tones.push_back ({ i * 2.0, 1.95, f, 5 });
+            }
+
+            for (int i = 0; i < 16; ++i)
+                tones.push_back ({ i * 0.5, 0.45, { hz (melody[i]) }, 4 });
+
+            auto song = synthesize (tones, 8.0, 44100.0, 2);
+            Random random (99);
+
+            for (int hit = 0; hit < 16; ++hit)
+                for (int i = 0; i < 2000; ++i)
+                    for (int ch = 0; ch < 2; ++ch)
+                        song->buffer.addSample (ch, hit * 22050 + i, 0.15f * (1.0f - i / 2000.0f) * (random.nextFloat() * 2.0f - 1.0f));
+
+            const auto s = summarise (*analyse (*song));
+            check (s.keyIsReliable && getKeyName (s.key) == "G major" && s.isChordal() && ! s.isMelody,
+                   "song with chords, melody and hi-hats -> " + getKeyName (s.key) + " (" + String (s.polyphony, 1) + " notes at once)");
+        }
+
+        {
+            const int notes[] = { 57, 60, 64, 69, 68, 69, 64, 60, 59, 57 };   // A C E A G# A E C B A
+            std::vector<Tone> tones;
+
+            for (int i = 0; i < 10; ++i)
+                tones.push_back ({ i * 0.25, 0.23, { hz (notes[i]) }, 4 });
+
+            const auto s = summarise (*analyse (*synthesize (tones, 2.6, 48000.0, 2)));
+            check (s.keyIsReliable && getKeyName (s.key) == "A minor", "A minor melody -> " + getKeyName (s.key) + " (" + noteList (s) + ")");
+        }
+
+        // ---- chords (several notes at once): the key comes from the spectrum. Each progression is
+        //      transposed into several keys so that no key is favoured.
+        {
+            auto progression = [] (const std::vector<std::vector<int>>& chords, int transpose)
+            {
+                std::vector<Tone> tones;
+
+                for (size_t i = 0; i < chords.size(); ++i)
+                {
+                    std::vector<double> f;
+
+                    for (auto n : chords[i])
+                        f.push_back (hz (n + transpose));
+
+                    tones.push_back ({ (double) i, 0.95, f, 5 });
+                }
+
+                return synthesize (tones, (double) chords.size(), 44100.0, 2);
+            };
+
+            const std::vector<std::vector<int>> major { { 48, 60, 64, 67 }, { 53, 60, 65, 69 }, { 55, 59, 62, 65, 67 }, { 48, 60, 64, 67 } };  // I IV V7 I
+            const std::vector<std::vector<int>> minor { { 45, 57, 60, 64 }, { 50, 57, 62, 65 }, { 52, 56, 59, 64 }, { 45, 57, 60, 64 } };  // i iv V i
+            StringArray majorResults, minorResults;
+            bool majorOk = true, minorOk = true;
+
+            for (int shift : { 0, 7, 2, -2, 3, 6 })     // C G D Bb Eb F#
+            {
+                const auto s = summarise (*analyse (*progression (major, shift)));
+                const Key expected { (shift + 12) % 12, false };
+                majorOk = majorOk && s.keyIsReliable && s.key == expected;
+                majorResults.add (getKeyName (expected) + "->" + getKeyName (s.key));
+            }
+
+            for (int shift : { 0, 7, -4, 5, 1 })        // A E F D Bb (minor)
+            {
+                const auto s = summarise (*analyse (*progression (minor, shift)));
+                const Key expected { (9 + shift + 12) % 12, true };
+                minorOk = minorOk && s.keyIsReliable && s.key == expected;
+                minorResults.add (getKeyName (expected) + "->" + getKeyName (s.key));
+            }
+
+            check (majorOk, "major chord progressions: " + majorResults.joinIntoString (", "));
+            check (minorOk, "minor chord progressions: " + minorResults.joinIntoString (", "));
+
+            const auto whole = summarise (*analyse (*progression (major, 0)));
+            check (! whole.chord.isValid() && whole.isChordal() && ! whole.isMelody,
+                   "a whole progression is not one chord (" + (whole.chord.isValid() ? getChordName (whole.chord) : String ("none"))
+                       + ", " + String (whole.polyphony, 1) + " notes at once)");
+
+            // single chords, e.g. a chord stab cut from a song
+            struct ChordCase { std::vector<int> notes; const char* expected; };
+            const ChordCase chords[] = {
+                { { 45, 57, 60, 64 }, "Am" },          // A2 A3 C4 E4
+                { { 48, 60, 64, 67 }, "C" },           // C3 C4 E4 G4: G4 is also C3's 3rd overtone
+                { { 43, 59, 62, 65 }, "G7" },
+                { { 48, 64, 67, 71 }, "Cmaj7" },
+                { { 51, 63, 66, 70 }, "Ebm" },
+                { { 50, 62, 67, 69 }, "Dsus4" },
+                { { 52, 60, 64, 67 }, "C" },           // C over E in the bass: the root note is still C (C3)
+            };
+
+            for (auto& c : chords)
+            {
+                const auto data = progression ({ c.notes }, 0);
+                const auto s = summarise (*analyse (*data));
+                const auto expectedRoot = c.notes[0] - (c.notes[0] == 52 ? 4 : 0);
+                check (s.chord.isValid() && getChordName (s.chord) == c.expected && s.hasPitch && s.midiNote == expectedRoot && ! s.isMelody,
+                       String ("chord ") + c.expected + " -> " + (s.chord.isValid() ? getChordName (s.chord) + " (" + getChordNoteNames (s.chord) + ")"
+                                                                               : String ("none"))
+                           + ", root note " + (s.hasPitch ? getNoteName (s.midiNote) : String ("none")));
+            }
+        }
+
+        // ---- a range of the sample (the selection) is described on its own
+        {
+            auto two = synthesize ({ { 0.0, 0.5, { hz (60) }, 4 }, { 0.5, 0.5, { hz (67) }, 4 } }, 1.0, 44100.0);
+            const auto track = analyse (*two);
+            const auto whole = summarise (*track);
+            const auto firstHalf = summarise (*track, { 0, 22050 });
+            const auto secondHalf = summarise (*track, { 22050, 44100 });
+            check (whole.isMelody && whole.notes.size() == 2, "whole sound: two notes (" + noteList (whole) + ")");
+            check (firstHalf.hasPitch && firstHalf.midiNote == 60 && ! firstHalf.isMelody, "first half -> " + getNoteName (firstHalf.midiNote));
+            check (secondHalf.hasPitch && secondHalf.midiNote == 67 && ! secondHalf.isMelody, "second half -> " + getNoteName (secondHalf.midiNote));
+
+            const auto part = analyse (*two, { 22050, 44100 });
+            check (part->start == 22050 && summarise (*part).midiNote == 67, "analysing just a range");
+        }
+
+        // ---- root note helper
+        {
+            auto a4 = synthesize ({ { 0.0, 0.5, { 440.0 }, 3 } }, 0.5, 44100.0);
+            const auto root = detectRootNote (*a4);
+            check (root.has_value() && *root == 69, "detectRootNote: A4 -> " + (root ? getNoteName (*root) : String ("none")));
+            check (! detectRootNote (*synthesize ({}, 0.5, 44100.0, 1, 0.3)).has_value(), "detectRootNote: noise -> none");
+        }
+
+        // ---- background job: finishes, and can be cancelled quickly
+        {
+            auto data = synthesize ({ { 0.0, 1.0, { 220.0 }, 4 } }, 1.0, 44100.0);
+            PitchAnalysisJob job (data);
+            job.startThread();
+
+            for (int i = 0; i < 500 && ! job.isFinished(); ++i)
+                Thread::sleep (10);
+
+            check (job.isFinished() && job.getResult() != nullptr && summarise (*job.getResult()).midiNote == 57, "background analysis job");
+
+            auto longData = synthesize ({ { 0.0, 120.0, { 220.0 }, 2 } }, 120.0, 44100.0, 2);
+            const auto t0 = Time::getMillisecondCounterHiRes();
+
+            {
+                PitchAnalysisJob cancelled (longData);
+                cancelled.startThread();
+                Thread::sleep (20);
+            }
+
+            check (Time::getMillisecondCounterHiRes() - t0 < 2000.0, "a running analysis stops quickly when cancelled");
+
+            const auto t1 = Time::getMillisecondCounterHiRes();
+            const auto track = analyse (*longData);
+            const auto seconds = (Time::getMillisecondCounterHiRes() - t1) * 0.001;
+            check (track != nullptr && summarise (*track).midiNote == 57,
+                   "2 minutes of stereo audio analysed in " + String (seconds, 2) + " s");
+        }
+    }
+
     void testStemSeparation (const File& dir, const File& modelFile)
     {
         std::cout << "AI stem separation (demucs.cpp)" << std::endl;
@@ -761,6 +1107,7 @@ int main (int argc, char* argv[])
     testFiles (dir);
     testSampleEditing (dir);
     testSlicing (dir);
+    testPitchAnalysis();
 
     {
         std::cout << "AI stem separation: parallel parts" << std::endl;

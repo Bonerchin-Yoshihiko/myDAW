@@ -38,7 +38,8 @@ private:
     Label volumeLabel { {}, "Volume" }, panLabel { {}, "Pan" }, rootLabel { {}, "Root note" }, fileLabel;
     Slider volumeSlider, panSlider, rootSlider;
     ToggleButton oneShotToggle { "One-shot (ignore note length)" };
-    TextButton replaceButton { "Replace sample..." }, editSampleButton { "Edit sample..." }, editPluginButton { "Open plug-in window" };
+    TextButton replaceButton { "Replace sample..." }, editSampleButton { "Edit sample..." }, editPluginButton { "Open plug-in window" },
+               detectRootButton { "Detect" };
     Label effectsLabel { {}, "INSERT EFFECTS" };
     TextButton addEffectButton { "+ Add effect" };
     OwnedArray<Component> effectRows;

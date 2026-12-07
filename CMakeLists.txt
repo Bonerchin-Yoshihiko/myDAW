@@ -61,6 +61,7 @@ set(CHANCO_CORE_SOURCES
     Source/Audio/SampleData.cpp
     Source/Audio/SampleEditing.cpp
     Source/Audio/Slicing.cpp
+    Source/Audio/PitchAnalysis.cpp
     Source/Audio/EffectChain.cpp
     Source/Audio/Channel.cpp
     Source/Audio/AudioEngine.cpp
@@ -73,6 +74,7 @@ set(CHANCO_UI_SOURCES
     Source/UI/TransportBar.cpp
     Source/UI/PatternList.cpp
     Source/UI/ChannelSettings.cpp
+    Source/UI/PitchView.cpp
     Source/UI/SampleEditor.cpp
     Source/UI/Sampler.cpp
     Source/UI/StepGrid.cpp
@@ -101,6 +103,7 @@ set(CHANCO_JUCE_MODULES
     juce::juce_audio_processors
     juce::juce_audio_formats
     juce::juce_audio_devices
+    juce::juce_dsp
     juce::juce_gui_extra)
 
 juce_add_gui_app(Chanco
