@@ -244,7 +244,7 @@ void MainComponent::openProject()
         AppFiles::OpenRequest request;
         request.title = "Open project";
         request.initialFolder = getDefaultDirectory ("projectDir");
-        request.wildcard = String ("*") + Session::projectExtension;
+        request.wildcard = Session::getProjectWildcard();
         request.appFileType = true;
         request.copyInto = AppFiles::getDocumentsFolder();
 

@@ -393,7 +393,7 @@ Result Session::saveProject (const File& file)
     var root (o);
     const auto baseDir = file.getParentDirectory();
 
-    o->setProperty ("format", "myDAW");   // the app's old name; kept so files stay compatible
+    o->setProperty ("format", "Chanco");
     o->setProperty ("version", 1);
     o->setProperty ("bpm", project.bpm);
     o->setProperty ("songBeatsPerBar", project.songBeatsPerBar);
@@ -448,7 +448,9 @@ Result Session::loadProject (const File& file, StringArray& warnings)
 {
     const auto root = JSON::parse (file.loadFileAsString());
 
-    if (! root.isObject() || root.getProperty ("format", "").toString() != "myDAW")
+    const auto format = root.getProperty ("format", "").toString();
+
+    if (! root.isObject() || (format != "Chanco" && format != "myDAW"))   // "myDAW": before the rename
         return Result::fail (file.getFileName() + " is not a Chanco project file.");
 
     const auto baseDir = file.getParentDirectory();
@@ -996,7 +998,7 @@ Result Session::exportPattern (int patternId, const File& file)
 
     auto* o = new DynamicObject();
     var root (o);
-    o->setProperty ("format", "myDAW-pattern");   // the app's old name; kept so files stay compatible
+    o->setProperty ("format", "Chanco-pattern");
     o->setProperty ("version", 1);
     o->setProperty ("pattern", p->toVar());
 
@@ -1022,7 +1024,9 @@ Result Session::importPattern (const File& file, StringArray& warnings)
 {
     const auto root = JSON::parse (file.loadFileAsString());
 
-    if (! root.isObject() || root.getProperty ("format", "").toString() != "myDAW-pattern")
+    const auto format = root.getProperty ("format", "").toString();
+
+    if (! root.isObject() || (format != "Chanco-pattern" && format != "myDAW-pattern"))
         return Result::fail (file.getFileName() + " is not a Chanco pattern file.");
 
     std::map<int, int> channelMap;

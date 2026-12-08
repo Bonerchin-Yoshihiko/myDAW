@@ -35,7 +35,7 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then GEN="-G Ninja"; else GEN=""; fi
-          cmake -S . -B build $GEN -DCMAKE_BUILD_TYPE=Release -DMYDAW_BUILD_TESTS=ON
+          cmake -S . -B build $GEN -DCMAKE_BUILD_TYPE=Release -DCHANCO_BUILD_TESTS=ON
 
       - name: Build
         run: cmake --build build --config Release --parallel 4
@@ -43,7 +43,7 @@ jobs:
       - name: Run integration tests
         shell: bash
         run: |
-          TESTS=$(find build/MyDAWTests_artefacts -type f \( -name "MyDAWTests" -o -name "MyDAWTests.exe" \) | head -n 1)
+          TESTS=$(find build/ChancoTests_artefacts -type f \( -name "ChancoTests" -o -name "ChancoTests.exe" \) | head -n 1)
           echo "Running $TESTS"
           if [ "$RUNNER_OS" = "Linux" ]; then xvfb-run -a "$TESTS"; else "$TESTS"; fi
 
@@ -52,9 +52,9 @@ jobs:
         run: |
           mkdir -p dist
           case "$RUNNER_OS" in
-            Windows) cp build/MyDAW_artefacts/Release/Chanco.exe dist/ ;;
-            macOS)   ditto -c -k --keepParent build/MyDAW_artefacts/Release/Chanco.app dist/Chanco-macOS.zip ;;
-            Linux)   cp build/MyDAW_artefacts/Release/Chanco dist/ ;;
+            Windows) cp build/Chanco_artefacts/Release/Chanco.exe dist/ ;;
+            macOS)   ditto -c -k --keepParent build/Chanco_artefacts/Release/Chanco.app dist/Chanco-macOS.zip ;;
+            Linux)   cp build/Chanco_artefacts/Release/Chanco dist/ ;;
           esac
           cp README.md dist/
 
@@ -72,13 +72,13 @@ jobs:
 
       # the build number grows with every run, so SideStore offers each new build as an update
       - name: Configure
-        run: cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DMYDAW_BUILD_NUMBER=${{ github.run_number }}
+        run: cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCHANCO_BUILD_NUMBER=${{ github.run_number }}
 
       # Unsigned build for real iPhones / iPads. Sideloading tools (SideStore, AltStore, ...)
       # sign it with the user's own Apple ID when they install it.
       - name: Build
         run: |
-          cmake --build build-ios --config Release --target MyDAW -- \
+          cmake --build build-ios --config Release --target Chanco -- \
             -sdk iphoneos -quiet -jobs 4 \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS=""
 

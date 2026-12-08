@@ -1,5 +1,6 @@
 #include "UI/Sampler.h"
 #include "Audio/Channel.h"
+#include "Audio/PitchAnalysis.h"
 #include "Audio/SampleEditing.h"
 #include "Audio/Slicing.h"
 #include "UI/AppFiles.h"
@@ -237,7 +238,12 @@ SamplerComponent::SamplerComponent (Session& s) : session (s)
     sampleSelectionButton.onClick = [this] { sampleSelection(); };
     sampleAllButton.onClick = [this] { sampleAllSlices(); };
 
-    waveform.onSelectionChanged = [this] { updateSelectionLabel(); updateButtons(); };
+    waveform.onSelectionChanged = [this]
+    {
+        updateSelectionLabel();
+        updateButtons();
+        pitchPanel.setSelection (waveform.getSelection());
+    };
     waveform.onRegionMenu = [this] (int index) { showSliceMenu (index); };
     waveform.onViewChanged = [this]
     {
@@ -247,9 +253,37 @@ SamplerComponent::SamplerComponent (Session& s) : session (s)
             const auto v = waveform.getVisibleRange();
             scrollBar.setCurrentRange (v.getStart(), v.getLength(), dontSendNotification);
         }
+
+        pitchPanel.setVisibleRange (waveform.getVisibleRange());
     };
     scrollBar.setAutoHide (false);
     scrollBar.addListener (this);
+
+    // pitch analysis under the waveform (of the original or of the selected stem)
+    auto& settings = session.getPluginManager().getSettings();
+    pitchToggle.setTooltip ("Show the notes of the sound under the waveform: pitch, melody, chord and key");
+    pitchToggle.setToggleState (settings.getBoolValue ("showPitch", true), dontSendNotification);
+    pitchToggle.onClick = [this]
+    {
+        session.getPluginManager().getSettings().setValue ("showPitch", pitchToggle.getToggleState());
+        pitchPanel.setActive (pitchToggle.getToggleState());
+        updateRegions();
+        resized();
+    };
+    detectRootToggle.setTooltip ("When sampling, find the note of each new sample: it becomes the channel's root note "
+                                 "(so it plays in tune in the piano roll) and is added to the channel's name");
+    detectRootToggle.setToggleState (settings.getBoolValue ("samplerDetectRootNote", true), dontSendNotification);
+    detectRootToggle.onClick = [this]
+    {
+        session.getPluginManager().getSettings().setValue ("samplerDetectRootNote", detectRootToggle.getToggleState());
+    };
+    addAndMakeVisible (pitchToggle);
+    addChildComponent (pitchPanel);
+    pitchPanel.setActive (pitchToggle.getToggleState());
+    pitchPanel.getView().mouseTarget = &waveform;
+    pitchPanel.getView().onNoteClicked = [this] (Range<int> r) { waveform.setSelection (r); };
+    pitchPanel.setExtraControl (&detectRootToggle, 140);
+    pitchPanel.onTrackChanged = [this] { updateRegions(); };
 
     setWantsKeyboardFocus (true);
     setStatus ("Open an audio file (or drop one here). Drag on the waveform to select a part, then \"Sample selection\".");
@@ -328,6 +362,7 @@ void SamplerComponent::setSources (std::vector<Source> list, int selectIndex)
     if (auto* src = getCurrent())
     {
         waveform.setSample (src->data, current == 0 ? Theme::accent : Palette::get (current + 1));
+        pitchPanel.setSample (src->data, current == 0 ? Theme::accent : Palette::get (current + 1));
 
         if (previous != nullptr && ! previousSelection.isEmpty())
             waveform.setSelection ({ roundToInt (timeToFrame (*src, selectionTime.getStart())),
@@ -397,12 +432,27 @@ double SamplerComponent::timeToFrame (const Source& s, double seconds) const
 void SamplerComponent::updateRegions()
 {
     std::vector<Range<int>> regions;
+    std::vector<String> labels;
+    const auto track = pitchPanel.isActive() ? pitchPanel.getTrack() : nullptr;
 
     if (auto* src = getCurrent())
+    {
         for (auto& sl : slices)
-            regions.push_back ({ roundToInt (timeToFrame (*src, sl.getStart())), roundToInt (timeToFrame (*src, sl.getEnd())) });
+        {
+            const Range<int> r (roundToInt (timeToFrame (*src, sl.getStart())), roundToInt (timeToFrame (*src, sl.getEnd())));
+            regions.push_back (r);
 
-    waveform.setRegions (std::move (regions));
+            // each slice's note (or chord), as found in the sound shown
+            if (track != nullptr)
+            {
+                const auto s = PitchAnalysis::summarise (*track, r);
+                labels.push_back (s.chord.isValid() ? PitchAnalysis::getChordName (s.chord)
+                                                    : (s.hasPitch ? PitchAnalysis::getNoteName (s.midiNote) : String()));
+            }
+        }
+    }
+
+    waveform.setRegions (std::move (regions), std::move (labels));
 }
 
 void SamplerComponent::updateSelectionLabel()
@@ -434,7 +484,7 @@ void SamplerComponent::updateButtons()
     const auto busy = separationJob != nullptr || downloadJob != nullptr;
 
     for (auto* c : std::initializer_list<Component*> { &playButton, &selectAllButton, &zoomInButton, &zoomOutButton,
-                                                       &fitButton, &autoSliceButton, &sampleSelectionButton })
+                                                       &fitButton, &autoSliceButton, &sampleSelectionButton, &pitchToggle })
         c->setEnabled (has);
 
     separateButton.setEnabled (has && ! busy);
@@ -551,6 +601,7 @@ void SamplerComponent::resized()
     playButton.setBounds (transportRow.removeFromLeft (40));
     transportRow.removeFromLeft (8);
     loopToggle.setBounds (transportRow.removeFromLeft (64));
+    pitchToggle.setBounds (transportRow.removeFromLeft (64));
     fitButton.setBounds (transportRow.removeFromRight (44));
     transportRow.removeFromRight (4);
     zoomInButton.setBounds (transportRow.removeFromRight (28));
@@ -562,6 +613,14 @@ void SamplerComponent::resized()
     selectionLabel.setBounds (transportRow);
 
     auto wave = r.reduced (10, 2);
+    pitchPanel.setVisible (hasSource() && pitchToggle.getToggleState());
+
+    if (pitchPanel.isVisible())
+    {
+        pitchPanel.setBounds (wave.removeFromBottom (jlimit (90, 190, roundToInt (wave.getHeight() * 0.4))));
+        wave.removeFromBottom (4);
+    }
+
     scrollBar.setBounds (wave.removeFromBottom (10));
     waveform.setBounds (wave);
     waveform.setVisible (hasSource());
@@ -638,6 +697,7 @@ void SamplerComponent::timerCallback()
     const auto playing = engine.isSamplePreviewPlaying();
     playButton.setToggleState (playing, dontSendNotification);
     waveform.setPlayPosition (playing ? engine.getSamplePreviewPosition() : -1.0);
+    pitchPanel.setPlayPosition (playing ? engine.getSamplePreviewPosition() : -1.0);
 
     if (downloadJob != nullptr)
     {
@@ -796,8 +856,31 @@ std::shared_ptr<Channel> SamplerComponent::createSample (Range<int> frames, cons
     if (src == nullptr)
         return {};
 
-    const auto name = sourceName + (src->id != "original" ? " " + src->name : String()) + suffix;
-    return session.addSampleChannelFromData (Slicing::extract (*src->data, frames), name);
+    auto data = Slicing::extract (*src->data, frames);
+    auto name = sourceName + (src->id != "original" ? " " + src->name : String()) + suffix;
+    std::optional<int> rootNote;
+
+    if (detectRootToggle.getToggleState())
+    {
+        // the note of the new sample itself (of the first 30 s of a long one)
+        const auto track = PitchAnalysis::analyse (*data, { 0, jmin (data->getLength(), (int) (data->sampleRate * 30.0)) });
+        const auto s = PitchAnalysis::summarise (*track);
+        const auto label = s.chord.isValid() ? PitchAnalysis::getChordName (s.chord)
+                                             : (s.hasPitch ? PitchAnalysis::getNoteName (s.midiNote) : String());
+
+        if (s.hasPitch)
+            rootNote = s.midiNote;
+
+        if (label.isNotEmpty())
+            name << " (" << label << ")";
+    }
+
+    auto channel = session.addSampleChannelFromData (std::move (data), name);
+
+    if (channel != nullptr && rootNote.has_value())
+        channel->rootNote = *rootNote;
+
+    return channel;
 }
 
 void SamplerComponent::sampleSelection()

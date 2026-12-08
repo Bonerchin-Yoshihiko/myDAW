@@ -1,5 +1,6 @@
 #include "UI/ChannelSettings.h"
 #include "UI/AppFiles.h"
+#include "Audio/PitchAnalysis.h"
 #include "UI/EffectRow.h"
 #include "UI/WindowPlacement.h"
 
@@ -95,6 +96,36 @@ ChannelSettings::ChannelSettings (Session& s, PluginWindowManager& w, int id, Sa
                 if (auto* ch = getChannel()) { ch->rootNote = (int) rootSlider.getValue(); session.markDirty(); }
             };
             rootSlider.setTooltip ("The piano-roll note at which the sample plays at its original pitch");
+
+            detectRootButton.setTooltip ("Find the note the sample plays and use it as the root note");
+            detectRootButton.setEnabled (c->sample != nullptr);
+            detectRootButton.onClick = [this]
+            {
+                auto* ch = getChannel();
+
+                if (ch == nullptr || ch->sample == nullptr)
+                    return;
+
+                MouseCursor::showWaitCursor();
+                const auto note = PitchAnalysis::detectRootNote (*ch->sample);
+                MouseCursor::hideWaitCursor();
+
+                if (note.has_value())
+                {
+                    rootSlider.setValue (*note, sendNotificationSync);
+                    session.channelSettingsChanged();
+                    return;
+                }
+
+                // no clear pitch (drums, noise ...): say so on the button for a moment
+                detectRootButton.setButtonText ("No pitch");
+                Timer::callAfterDelay (1500, [safe = SafePointer<ChannelSettings> (this)]
+                {
+                    if (safe != nullptr)
+                        safe->detectRootButton.setButtonText ("Detect");
+                });
+            };
+            addAndMakeVisible (detectRootButton);
 
             oneShotToggle.setToggleState (c->oneShot.load(), dontSendNotification);
             oneShotToggle.onClick = [this]
@@ -308,7 +339,11 @@ void ChannelSettings::resized()
 
         if (c->isSample())
         {
-            row (rootLabel, rootSlider);
+            auto rootRow = r.removeFromTop (30);
+            rootLabel.setBounds (rootRow.removeFromLeft (76));
+            detectRootButton.setBounds (rootRow.removeFromRight (64).reduced (0, 4));
+            rootRow.removeFromRight (6);
+            rootSlider.setBounds (rootRow.reduced (0, 4));
             oneShotToggle.setBounds (r.removeFromTop (28));
             fileLabel.setBounds (r.removeFromTop (22));
             auto buttons = r.removeFromTop (32).reduced (0, 3);

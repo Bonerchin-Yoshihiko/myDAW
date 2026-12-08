@@ -16,7 +16,20 @@ public:
         options.filenameSuffix = ".settings";
         options.folderName = "Chanco";
         options.osxLibrarySubFolder = "Application Support";
-        takeOverOldSettings (options);
+
+        // The app used to be called "myDAW": carry its settings over (scanned plug-ins, audio
+        // device, window position, recent projects) the first time Chanco starts.
+        {
+            auto legacy = options;
+            legacy.applicationName = "myDAW";
+            legacy.folderName = "myDAW";
+            const auto newFile = options.getDefaultFile();
+            const auto oldFile = legacy.getDefaultFile();
+
+            if (! newFile.existsAsFile() && oldFile.existsAsFile() && newFile.getParentDirectory().createDirectory())
+                oldFile.copyFileTo (newFile);
+        }
+
         properties.setStorageParameters (options);
 
         plugins = std::make_unique<PluginManager> (*properties.getUserSettings());
@@ -64,21 +77,6 @@ public:
             properties.getUserSettings()->setValue ("audioDevice", xml.get());
 
         properties.saveIfNeeded();
-    }
-
-    /** The app was called "myDAW" before: start from its settings (audio device, recent
-        projects, scanned plug-ins) the first time. */
-    static void takeOverOldSettings (const PropertiesFile::Options& options)
-    {
-        auto oldOptions = options;
-        oldOptions.applicationName = "myDAW";
-        oldOptions.folderName = "myDAW";
-
-        const auto file = options.getDefaultFile();
-        const auto oldFile = oldOptions.getDefaultFile();
-
-        if (! file.existsAsFile() && oldFile.existsAsFile() && file.getParentDirectory().createDirectory())
-            oldFile.copyFileTo (file);
     }
 
     ApplicationProperties properties;

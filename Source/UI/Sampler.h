@@ -96,6 +96,8 @@ private:
     TextButton selectAllButton { "Select all" }, zoomOutButton { "-" }, zoomInButton { "+" }, fitButton { "Fit" };
     TextButton addSliceButton { "+ Slice from selection" }, autoSliceButton { "Auto-slice..." }, clearSlicesButton { "Clear" };
     TextButton sampleSelectionButton { "Sample selection" }, sampleAllButton { "Sample all slices" };
+    ToggleButton pitchToggle { "Pitch" }, detectRootToggle { "Detect root note" };
+    PitchPanel pitchPanel;
 
     std::unique_ptr<StemSeparationJob> separationJob;
     std::unique_ptr<ModelDownloadJob> downloadJob;

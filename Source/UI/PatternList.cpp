@@ -315,7 +315,7 @@ void PatternList::loadPattern()
     AppFiles::OpenRequest request;
     request.title = "Load pattern";
     request.initialFolder = dir;
-    request.wildcard = String ("*") + Session::patternExtension;
+    request.wildcard = Session::getPatternWildcard();
     request.multipleFiles = true;
     request.appFileType = true;
     request.copyInto = AppFiles::getDocumentsFolder().getChildFile ("Patterns");

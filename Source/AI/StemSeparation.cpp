@@ -290,8 +290,8 @@ String Stems::getModelsPageUrl()
 
 String Stems::getModelUrl (ModelType type)
 {
-    // MYDAW_MODEL_BASE_URL can point at a mirror (e.g. where Hugging Face is not reachable)
-    auto base = SystemStats::getEnvironmentVariable ("MYDAW_MODEL_BASE_URL", {});
+    // CHANCO_MODEL_BASE_URL can point at a mirror (e.g. where Hugging Face is not reachable)
+    auto base = SystemStats::getEnvironmentVariable ("CHANCO_MODEL_BASE_URL", {});
 
     if (base.isEmpty())
         return getModelInfo (type).url;
@@ -299,35 +299,44 @@ String Stems::getModelUrl (ModelType type)
     return base.trimCharactersAtEnd ("/") + "/" + getModelInfo (type).fileName;
 }
 
+namespace
+{
+    File modelsFolderFor (const String& appName)
+    {
+        auto folder = File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile (appName).getChildFile ("Models");
+
+       #if JUCE_WINDOWS
+        // demucs.cpp opens the model with fopen(), which cannot open non-ASCII paths on Windows
+        // (e.g. a Japanese user name). C:\ProgramData is always ASCII.
+        if (! isAscii (folder.getFullPathName()))
+            folder = File::getSpecialLocation (File::commonApplicationDataDirectory).getChildFile (appName).getChildFile ("Models");
+       #else
+        ignoreUnused (isAscii);
+       #endif
+
+        return folder;
+    }
+}
+
 File Stems::getModelsFolder()
 {
-    auto base = File::getSpecialLocation (File::userApplicationDataDirectory);
-
-   #if JUCE_WINDOWS
-    // demucs.cpp opens the model with fopen(), which cannot open non-ASCII paths on Windows
-    // (e.g. a Japanese user name). C:\ProgramData is always ASCII.
-    if (! isAscii (base.getChildFile ("Chanco").getChildFile ("Models").getFullPathName()))
-        base = File::getSpecialLocation (File::commonApplicationDataDirectory);
-   #else
-    ignoreUnused (isAscii);
-   #endif
-
-    const auto folder = base.getChildFile ("Chanco").getChildFile ("Models");
-
-    // The app was called "myDAW" before: move models downloaded back then instead of
-    // downloading them again (or keep using them where they are if they cannot be moved).
-    const auto oldFolder = base.getChildFile ("myDAW").getChildFile ("Models");
-
-    if (! folder.isDirectory() && oldFolder.isDirectory()
-         && ! (folder.getParentDirectory().createDirectory() && oldFolder.moveFileTo (folder)))
-        return oldFolder;
-
-    return folder;
+    return modelsFolderFor ("Chanco");
 }
 
 File Stems::getModelFile (ModelType type)
 {
-    return getModelsFolder().getChildFile (getModelInfo (type).fileName);
+    const auto file = getModelsFolder().getChildFile (getModelInfo (type).fileName);
+
+    // a model downloaded before the app was renamed (myDAW) is used where it is
+    if (! file.existsAsFile())
+    {
+        const auto legacy = modelsFolderFor ("myDAW").getChildFile (getModelInfo (type).fileName);
+
+        if (isValidModelFile (legacy))
+            return legacy;
+    }
+
+    return file;
 }
 
 bool Stems::isModelInstalled (ModelType type)
@@ -360,7 +369,7 @@ Result Stems::installModelFile (const File& source, ModelType* typeOut)
     if (! isValidModelFile (source, &type))
         return Result::fail (source.getFileName() + " is not a Demucs v4 model file (ggml-model-htdemucs-...-f16.bin).");
 
-    const auto target = getModelFile (type);
+    const auto target = getModelsFolder().getChildFile (getModelInfo (type).fileName);
 
     if (source != target)
     {
