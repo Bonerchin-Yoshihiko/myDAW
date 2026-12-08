@@ -2,6 +2,7 @@
 
 #include "Audio/PitchAnalysis.h"
 #include "UI/Theme.h"
+#include "UI/Touch.h"
 
 /** A small piano roll under a waveform: the notes found in a sample as labelled blocks and the
     exact pitch as a line, on the same time axis as the waveform. */
@@ -54,6 +55,7 @@ private:
     Colour noteColour { Theme::accent };
     Point<float> mouse;
     bool mouseInside = false, forwardingDrag = false;
+    bool fingerDown = false;   // a finger has no hover: the readout follows it while it touches the lane
 };
 
 //==============================================================================
@@ -94,7 +96,10 @@ public:
 
     void resized() override;
 
-    static constexpr int summaryHeight = 26;
+    /** With a finger (no tooltips), tapping the summary line shows its details. */
+    void mouseUp (const MouseEvent&) override;
+
+    static constexpr int summaryHeight = Touch::isMobile() ? 32 : 26;
 
 private:
     void timerCallback() override;

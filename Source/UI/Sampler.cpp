@@ -1121,7 +1121,7 @@ public:
         auto* content = new SamplerComponent (s);
         component = content;
         content->onTitleChanged = [this] (const String& t) { setName (t); };
-        setScrollableContent (content, 700, 420);   // phones: scroll to reach everything
+        setScrollableContent (content, 700, 540);   // phones: scroll to reach everything (room for the pitch lane)
         setResizable (true, false);
         setResizeLimits (760, 460, 4000, 3000);
         placeOnScreen (content->getWidth(), content->getHeight());

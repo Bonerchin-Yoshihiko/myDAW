@@ -119,6 +119,7 @@ set(CHANCO_JUCE_MODULES
     juce::juce_audio_processors
     juce::juce_audio_formats
     juce::juce_audio_devices
+    juce::juce_dsp
     juce::juce_gui_extra)
 
 # The iPhone / iPad app keeps the ID it was first published with (as "myDAW"): a new ID would

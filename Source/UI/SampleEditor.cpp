@@ -1126,7 +1126,7 @@ public:
     {
         auto* editor = new SampleEditor (m.session, m.pluginWindows, id, m.sampler);
         editor->onCloseRequested = [this] { requestClose(); };
-        setScrollableContent (editor, 700, 460);   // phones: scroll to reach everything
+        setScrollableContent (editor, 700, 580);   // phones: scroll to reach everything (room for the pitch lane)
         setResizable (true, false);
         setResizeLimits (700, 460, 4000, 3000);
         placeOnScreen (editor->getWidth(), editor->getHeight());

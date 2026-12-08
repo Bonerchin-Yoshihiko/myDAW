@@ -13,6 +13,7 @@ namespace
 PitchView::PitchView()
 {
     setTooltip ("The notes found in the sound. Click a note to select it; drag to select, Ctrl+wheel to zoom (as on the waveform).");
+    setViewportIgnoreDragFlag (true);   // dragging selects (also inside a scrollable window on phones)
 }
 
 void PitchView::setAnalysis (std::shared_ptr<const PitchAnalysis::Track> t, const PitchAnalysis::Summary* whole)
@@ -337,10 +338,11 @@ void PitchView::paint (Graphics& g)
         {
             const auto font = Theme::font (11.5f);
             const auto textWidth = GlyphArrangement::getStringWidth (font, text) + 12.0f;
-            auto box = Rectangle<float> (mouse.x + 12.0f, 3.0f, textWidth, 18.0f);
+            const auto gap = fingerDown ? 28.0f : 12.0f;   // keep clear of the finger
+            auto box = Rectangle<float> (mouse.x + gap, 3.0f, textWidth, 18.0f);
 
             if (box.getRight() > w - 2.0f)
-                box.setX (mouse.x - 12.0f - textWidth);
+                box.setX (mouse.x - gap - textWidth);
 
             g.setColour (Theme::background.withAlpha (0.9f));
             g.fillRoundedRectangle (box, 3.0f);
@@ -370,6 +372,14 @@ void PitchView::mouseExit (const MouseEvent&)
 void PitchView::mouseDown (const MouseEvent& e)
 {
     forwardingDrag = false;
+
+    if (Touch::isTouch (e))
+    {
+        fingerDown = true;
+        mouseInside = true;
+        mouse = e.position;
+        repaint();
+    }
 
     if (! e.mods.isShiftDown() && ! e.mods.isPopupMenu())
     {
@@ -407,6 +417,13 @@ void PitchView::mouseUp (const MouseEvent& e)
         mouseTarget->mouseUp (e.getEventRelativeTo (mouseTarget));
 
     forwardingDrag = false;
+
+    if (fingerDown)
+    {
+        fingerDown = false;
+        mouseInside = false;
+        repaint();
+    }
 }
 
 void PitchView::mouseDoubleClick (const MouseEvent& e)
@@ -433,10 +450,12 @@ PitchPanel::PitchPanel()
     addAndMakeVisible (view);
     addAndMakeVisible (titleLabel);
     addAndMakeVisible (summaryLabel);
+    summaryLabel.addMouseListener (this, false);
 }
 
 PitchPanel::~PitchPanel()
 {
+    summaryLabel.removeMouseListener (this);
     job.reset();
 }
 
@@ -592,6 +611,39 @@ void PitchPanel::setExtraControl (Component* c, int width)
         addAndMakeVisible (c);
 
     resized();
+}
+
+void PitchPanel::mouseUp (const MouseEvent& e)
+{
+    if (e.eventComponent != &summaryLabel || ! Touch::isTouch (e) || e.mouseWasDraggedSinceMouseDown()
+         || track == nullptr || job != nullptr)
+        return;
+
+    const auto details = describeDetails (selected);
+
+    if (details.isEmpty())
+        return;
+
+    // the tooltip's text, in a pop-up next to the summary line
+    struct Details : public Component
+    {
+        explicit Details (const String& text)
+        {
+            AttributedString s;
+            s.append (text, Theme::font (13.0f), Theme::text);
+            s.setWordWrap (AttributedString::byWord);
+            layout.createLayout (s, 300.0f);
+            setSize (320, (int) std::ceil (layout.getHeight()) + 20);
+        }
+
+        void paint (Graphics& g) override { layout.draw (g, getLocalBounds().reduced (10).toFloat()); }
+
+        TextLayout layout;
+    };
+
+    auto* top = getTopLevelComponent();
+    CallOutBox::launchAsynchronously (std::make_unique<Details> (details),
+                                      top->getLocalArea (&summaryLabel, summaryLabel.getLocalBounds()), top);
 }
 
 void PitchPanel::resized()
