@@ -116,7 +116,11 @@ ChannelSettings::ChannelSettings (Session& s, PluginWindowManager& w, int id, Sa
 
                 // no clear pitch (drums, noise ...): say so on the button for a moment
                 detectRootButton.setButtonText ("No pitch");
-                Timer::callAfterDelay (1500, [safe = SafePointer<ChannelSettings> (this)]
+
+                // (a SafePointer made outside the inner lambda: MSVC misreads `this` in nested init-captures)
+                SafePointer<ChannelSettings> safe (this);
+
+                Timer::callAfterDelay (1500, [safe]
                 {
                     if (safe != nullptr)
                         safe->detectRootButton.setButtonText ("Detect");
